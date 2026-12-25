@@ -22,17 +22,24 @@ class SendActivity : Activity() {
         if (!hasFocus || done) return
         done = true
         val clipboard = (application as App).clipboard
-        val sent = when (intent.action) {
-            Intent.ACTION_SEND ->
-                clipboard.send(intent.getCharSequenceExtra(Intent.EXTRA_TEXT), sharedImage(), sensitive = false, force = true)
-            Intent.ACTION_PROCESS_TEXT ->
-                clipboard.send(intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT), null, sensitive = false, force = true)
-            else -> clipboard.sendCurrent(force = true)
+        val shared = sharedFiles()
+        when (intent.action) {
+            // Some apps add a caption to what they share. The files are what counts.
+            Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> clipboard.send(
+                if (shared.isEmpty()) intent.getCharSequenceExtra(Intent.EXTRA_TEXT) else null,
+                shared, sensitive = false, force = true, keep = true, ::finishWith)
+            Intent.ACTION_PROCESS_TEXT -> clipboard.send(
+                intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT), emptyList(), sensitive = false, force = true, keep = true, ::finishWith)
+            else -> clipboard.sendCurrent(force = true, ::finishWith)
         }
+    }
+
+    /** Runs once everything is read, because our access to shared files ends with this activity. */
+    private fun finishWith(sent: Boolean) = runOnUiThread {
         val online = (application as App).hub.pcs.any { it.connected }
         val message = when {
-            !sent -> "Nothing to send"
-            online -> "Sent to your PCs"
+            !sent -> "Nothing that can be sent"
+            online -> "Sending to your PCs"
             else -> "No PC is connected right now"
         }
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
@@ -40,9 +47,15 @@ class SendActivity : Activity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun sharedImage(): Uri? =
-        if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        else intent.getParcelableExtra(Intent.EXTRA_STREAM)
+    private fun sharedFiles(): List<Uri> = when (intent.action) {
+        Intent.ACTION_SEND -> listOfNotNull(
+            if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else intent.getParcelableExtra(Intent.EXTRA_STREAM))
+        Intent.ACTION_SEND_MULTIPLE ->
+            (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            else intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)) ?: emptyList()
+        else -> emptyList()
+    }
 }
 
 /** The quick settings tile. */

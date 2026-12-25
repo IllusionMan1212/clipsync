@@ -35,14 +35,14 @@ Clip :: struct {
 Ready :: struct {} // The peer has proven that it holds its key.
 Pong  :: struct {}
 
-// Clips are owned by whoever drains the event; release them with clip_destroy.
-Event :: union { Ready, Pong, Clip }
+// Events are owned by whoever drains them; release them with event_destroy.
+Event :: union { Ready, Pong, Clip, Files_Begin, Files_Data, Files_End }
 
 Error :: enum { None, Closed, Bad_Key, Handshake, Unauthorized, Decrypt, Malformed, Too_Large, Not_Ready }
 
 Authorize :: #type proc(user: rawptr, peer: Key, secret: Secret, name: string) -> bool
 
-@(private) Kind  :: enum u8 { Ping = 1, Pong = 2, Clip = 3 }
+@(private) Kind  :: enum u8 { Ping = 1, Pong = 2, Clip = 3, Files_Begin = 4, Files_Data = 5, Files_End = 6 }
 @(private) Phase :: enum { Handshake, Unconfirmed, Open, Failed }
 
 Session :: struct {
@@ -58,6 +58,8 @@ Session :: struct {
 	name:      string,
 	input:     [dynamic]byte,
 	message:   [dynamic]byte,
+	expected:  i64, // Bytes still to come in the incoming batch of files.
+	receiving: bool,
 	authorize: Authorize,
 	user:      rawptr,
 }
@@ -128,9 +130,7 @@ session_accept :: proc(s: ^Session, key: Key, name: string, authorize: Authorize
 session_destroy :: proc(s: ^Session) {
 	noise.handshake_reset(&s.hs)
 	noise.cipherstates_reset(&s.cs)
-	for &e in s.events {
-		if clip, is_clip := &e.(Clip); is_clip { clip_destroy(clip) }
-	}
+	for &e in s.events { event_destroy(&e) }
 	slice.zero(s.message[:])
 	delete(s.events)
 	delete(s.out)
@@ -145,6 +145,14 @@ clip_destroy :: proc(c: ^Clip) {
 	delete(c.mime)
 	delete(c.data)
 	c^ = {}
+}
+
+event_destroy :: proc(event: ^Event) {
+	#partial switch &e in event {
+	case Clip:        clip_destroy(&e)
+	case Files_Begin: files_destroy(e.files)
+	case Files_Data:  delete(e.data)
+	}
 }
 
 session_is_open :: proc(s: ^Session) -> bool { return s.phase == .Open }
@@ -243,6 +251,8 @@ transport_frame :: proc(s: ^Session, frame: []byte) -> Error {
 		if len(m) < 3 || len(m) < 3 + int(m[2]) { return .Malformed }
 		mime, data := m[3:][:m[2]], m[3 + int(m[2]):]
 		append(&s.events, Clip{m[1] & 1 != 0, strings.clone(string(mime)), slice.clone(data)})
+	case .Files_Begin, .Files_Data, .Files_End:
+		return files_message(s, Kind(m[0]), m[1:])
 	case: // Ignore kinds added by newer versions.
 	}
 	return .None

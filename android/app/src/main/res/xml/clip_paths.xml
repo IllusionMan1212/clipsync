@@ -1,1 +1,5 @@
-<paths><cache-path name="clips" path="clips/" /></paths>
+<paths>
+    <cache-path name="clips" path="clips/" />
+    <cache-path name="received" path="received/" />
+    <cache-path name="sent" path="sent/" />
+</paths>

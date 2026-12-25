@@ -8,6 +8,7 @@ import dev.clipsync.sync.Identity
 import dev.clipsync.sync.Pc
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.CopyOnWriteArraySet
 
 /** Owns what outlives any one screen or service: identity, paired PCs, and the hub. */
@@ -23,9 +24,10 @@ class App : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        me = Identity(loadKey(), Settings.Global.getString(contentResolver, "device_name") ?: Build.MODEL)
+        me = Identity(loadKey(), Settings.Global.getString(contentResolver, "device_name") ?: Build.MODEL,
+            File(cacheDir, "received"))
         clipboard = PhoneClipboard(this)
-        hub = Hub(me, clipboard::write) {
+        hub = Hub(me, clipboard::receive) {
             // Links learn better names and addresses as they connect.
             val known = hub.pcs.associate { it.pc.key to it.pc }
             synchronized(this) { save(load().map { known[it.key] ?: it }) }

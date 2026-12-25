@@ -1,6 +1,7 @@
 package dev.clipsync.sync
 
 import dev.clipsync.Core
+import java.io.File
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -10,11 +11,11 @@ import java.net.NetworkInterface
 import java.net.Socket
 import java.net.SocketTimeoutException
 
-/** This phone, as PCs see it. */
-class Identity(val key: ByteArray, val name: String)
+/** This phone, as PCs see it. Files that arrive are kept in [inbox]. */
+class Identity(val key: ByteArray, val name: String, val inbox: File)
 
 /** One encrypted connection. Reading happens on the thread that calls [run]. */
-class Connection(me: Identity, pc: Pc, secret: ByteArray, address: String) {
+class Connection(private val me: Identity, pc: Pc, secret: ByteArray, address: String) {
     private val socket = Socket()
     private var handle = 0L
     private var awaitingPong = false
@@ -35,7 +36,8 @@ class Connection(me: Identity, pc: Pc, secret: ByteArray, address: String) {
     }
 
     /** Returns when the connection ends, for whatever reason. */
-    fun run(onReady: (name: String) -> Unit, onClip: (Clip) -> Unit) {
+    fun run(onReady: (name: String) -> Unit, onCopied: (Copied) -> Unit) {
+        val receiver = BatchReceiver(me.inbox)
         val buffer = ByteArray(64 * 1024)
         try {
             while (true) {
@@ -60,26 +62,58 @@ class Connection(me: Identity, pc: Pc, secret: ByteArray, address: String) {
                         onReady(synchronized(this) { String(Core.peerName(handle)) })
                     }
                     Core.EVENT_PONG -> synchronized(this) { awaitingPong = false }
-                    Core.EVENT_CLIP -> onClip(Clip.fromEvent(event))
+                    Core.EVENT_CLIP -> onCopied(Clip.fromEvent(event))
+                    Core.EVENT_FILES_BEGIN -> receiver.begin(event)
+                    Core.EVENT_FILES_DATA -> receiver.data(event)
+                    Core.EVENT_FILES_END -> receiver.end(event)?.let(onCopied)
                 }
                 if (!healthy) return
             }
         } catch (_: IOException) {
         } finally {
+            receiver.abort()
             close()
             release()
         }
     }
 
-    fun send(clip: Clip): Boolean = synchronized(this) {
+    /**
+     * Sends files in pieces, so that other traffic can pass in between. Stops
+     * early if [wanted] turns false, which counts as sent.
+     */
+    fun send(batch: Batch, wanted: () -> Boolean): Boolean {
+        if (!transmit { Core.filesBegin(handle, batch.manifest()) }) return false
+        val buffer = ByteArray(256 * 1024)
+        var complete = true
+        try {
+            for (file in batch.files) file.file.inputStream().use { input ->
+                var left = file.size
+                while (left > 0) {
+                    val n = input.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
+                    if (n <= 0) throw IOException("${file.name} changed while it was sent")
+                    if (!wanted()) throw IOException("replaced by a newer copy")
+                    left -= n
+                    if (!transmit { Core.filesData(handle, buffer.copyOf(n)) }) return false
+                }
+            }
+        } catch (_: IOException) {
+            complete = false
+        }
+        return transmit { Core.filesEnd(handle, complete) }
+    }
+
+    private fun transmit(encode: () -> Int): Boolean = synchronized(this) {
         if (handle == 0L) return false
         try {
-            Core.sendClip(handle, clip.sensitive, clip.mime.toByteArray(), clip.data) == 0 && flush()
+            encode() == 0 && flush()
         } catch (_: IOException) {
             close()
             false
         }
     }
+
+    fun send(clip: Clip): Boolean =
+        transmit { Core.sendClip(handle, clip.sensitive, clip.mime.toByteArray(), clip.data) }
 
     /** Asks the PC for a sign of life. False if it still owes us the previous one. */
     fun probe(): Boolean = synchronized(this) {
@@ -117,7 +151,7 @@ class Link(
     private val me: Identity,
     pc: Pc,
     private val onReady: (Link) -> Unit,
-    private val onClip: (Link, Clip) -> Unit,
+    private val onCopied: (Link, Copied) -> Unit,
     private val onChange: (Link) -> Unit,
 ) {
     @Volatile var pc = pc; private set
@@ -129,7 +163,13 @@ class Link(
 
     private val thread = Thread({ loop() }, "link-${pc.name}").apply { isDaemon = true; start() }
 
-    fun send(clip: Clip): Boolean = connected && connection?.send(clip) == true
+    fun send(copied: Copied, wanted: () -> Boolean): Boolean {
+        val c = connection?.takeIf { connected } ?: return false
+        return when (copied) {
+            is Clip -> c.send(copied)
+            is Batch -> c.send(copied, wanted)
+        }
+    }
 
     /**
      * Call when the odds of a connection improved, such as a new network or the
@@ -181,7 +221,7 @@ class Link(
                 connected = true
                 onReady(this)
                 onChange(this)
-            }, onClip = { onClip(this, it) })
+            }, onCopied = { onCopied(this, it) })
             connection = null
             if (worked) {
                 connected = false
@@ -206,7 +246,7 @@ class Link(
                     val others = invitation.pc.addresses - address
                     paired = invitation.pc.copy(name = name, addresses = listOf(address) + others)
                     c.close()
-                }, onClip = {})
+                }, onCopied = {})
                 if (paired != null) break
             }
             return paired

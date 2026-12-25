@@ -6,8 +6,14 @@ import java.security.MessageDigest
 
 const val MAX_CLIP = 16 * 1024 * 1024
 
-class Clip(val mime: String, val data: ByteArray, val sensitive: Boolean = false) {
-    val digest: String by lazy {
+/** Something that was copied: a [Clip] or a [Batch] of files. */
+sealed interface Copied {
+    /** Equal for equal contents, so that nothing is sent in circles. */
+    val digest: String
+}
+
+class Clip(val mime: String, val data: ByteArray, val sensitive: Boolean = false) : Copied {
+    override val digest: String by lazy {
         MessageDigest.getInstance("SHA-256").run {
             update(mime.toByteArray())
             digest(data).joinToString("") { "%02x".format(it) }

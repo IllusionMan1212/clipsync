@@ -14,6 +14,9 @@ Bytes :: android.jbyteArray
 @(private) EVENT_READY :: 1
 @(private) EVENT_PONG  :: 2
 @(private) EVENT_CLIP  :: 3
+@(private) EVENT_FILES_BEGIN :: 4
+@(private) EVENT_FILES_DATA  :: 5
+@(private) EVENT_FILES_END   :: 6
 
 @(private)
 take :: proc(env: ^Env, a: Bytes) -> []byte {
@@ -118,6 +121,33 @@ Java_dev_clipsync_Core_sendClip :: proc "c" (env: ^Env, _: rawptr, handle: i64, 
 	return i32(cc.session_send_clip(session(handle), {sensitive != 0, string(m), d}))
 }
 
+// Files go out as begin, any number of data calls, then end. The manifest is in
+// the wire format described in core/files.odin.
+@(export)
+Java_dev_clipsync_Core_filesBegin :: proc "c" (env: ^Env, _: rawptr, handle: i64, manifest: Bytes) -> i32 {
+	context = runtime.default_context()
+	m := take(env, manifest)
+	defer delete(m)
+	files, ok := cc.manifest_decode(m)
+	defer cc.files_destroy(files)
+	if !ok { return i32(cc.Error.Malformed) }
+	return i32(cc.session_files_begin(session(handle), files))
+}
+
+@(export)
+Java_dev_clipsync_Core_filesData :: proc "c" (env: ^Env, _: rawptr, handle: i64, data: Bytes) -> i32 {
+	context = runtime.default_context()
+	d := take(env, data)
+	defer delete(d)
+	return i32(cc.session_files_data(session(handle), d))
+}
+
+@(export)
+Java_dev_clipsync_Core_filesEnd :: proc "c" (env: ^Env, _: rawptr, handle: i64, complete: u8) -> i32 {
+	context = runtime.default_context()
+	return i32(cc.session_files_end(session(handle), complete != 0))
+}
+
 // Everything that must be written to the socket, in order.
 @(export)
 Java_dev_clipsync_Core_output :: proc "c" (env: ^Env, _: rawptr, handle: i64) -> Bytes {
@@ -135,13 +165,15 @@ Java_dev_clipsync_Core_peerName :: proc "c" (env: ^Env, _: rawptr, handle: i64) 
 }
 
 // The next event or null. The first byte is the kind. A clip continues with a
-// sensitive flag, the length of its MIME type, the MIME type and the data.
+// sensitive flag, the length of its MIME type, the MIME type and the data. A
+// batch of files begins with its manifest and ends with a completeness flag.
 @(export)
 Java_dev_clipsync_Core_nextEvent :: proc "c" (env: ^Env, _: rawptr, handle: i64) -> Bytes {
 	context = runtime.default_context()
 	s := session(handle)
 	if len(s.events) == 0 { return nil }
 	event := s.events[0]
+	defer cc.event_destroy(&event)
 	ordered_remove(&s.events, 0)
 
 	out: [dynamic]byte
@@ -154,7 +186,14 @@ Java_dev_clipsync_Core_nextEvent :: proc "c" (env: ^Env, _: rawptr, handle: i64)
 		append(&out, EVENT_CLIP, u8(e.sensitive), u8(len(e.mime)))
 		append(&out, e.mime)
 		append(&out, ..e.data)
-		cc.clip_destroy(&e)
+	case cc.Files_Begin:
+		append(&out, EVENT_FILES_BEGIN)
+		cc.manifest_encode(&out, e.files)
+	case cc.Files_Data:
+		append(&out, EVENT_FILES_DATA)
+		append(&out, ..e.data)
+	case cc.Files_End:
+		append(&out, EVENT_FILES_END, u8(e.complete))
 	}
 	return give(env, out[:])
 }

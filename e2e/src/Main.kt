@@ -8,7 +8,7 @@ import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
-// Args: the output of `clipsync pair`, and the X display the daemon watches.
+// Args: the output of `clipsync pair`, the X display the daemon watches, and a scratch folder.
 fun main(args: Array<String>) {
     val output = File(args[0]).readText()
     val display = args[1]
@@ -17,8 +17,8 @@ fun main(args: Array<String>) {
     check(scan(output) == code) { "the QR code doesn't decode to the printed code" }
     println("ok  QR code scans")
 
-    val me = Identity(Core.generateKey()!!, "Test phone")
-    val stranger = Identity(Core.generateKey()!!, "Stranger")
+    val me = Identity(Core.generateKey()!!, "Test phone", File(args[2], "phone"))
+    val stranger = Identity(Core.generateKey()!!, "Stranger", File(args[2], "stranger"))
     val invitation = Invitation.parse(code)!!
     check(Link.pair(stranger, Invitation(invitation.pc, ByteArray(16) { 7 })) == null)
     println("ok  a wrong pairing secret is refused")
@@ -27,7 +27,7 @@ fun main(args: Array<String>) {
     check(Link.pair(stranger, invitation) == null)
     println("ok  the pairing code works only once")
 
-    val arrived = LinkedBlockingQueue<Clip>()
+    val arrived = LinkedBlockingQueue<Copied>()
     val up = LinkedBlockingQueue<Unit>()
     val hub = Hub(me, { arrived.put(it) }, { up.put(Unit) })
     hub.setPcs(listOf(pc))
@@ -38,15 +38,38 @@ fun main(args: Array<String>) {
     waitFor("phone to PC text") { paste(display, "UTF8_STRING").contentEquals(hello.toByteArray()) }
 
     copy(display, "from the PC", null)
-    check(arrived.poll(5, TimeUnit.SECONDS)?.data?.decodeToString() == "from the PC")
+    check((arrived.poll(5, TimeUnit.SECONDS) as? Clip)?.data?.decodeToString() == "from the PC")
     println("ok  PC to phone text")
 
     val image = ByteArray(3_000_000).also { java.util.Random(1).nextBytes(it) }
     hub.copied(Clip("image/png", image))
     waitFor("phone to PC image, 3 MB") { paste(display, "image/png").contentEquals(image) }
 
+    waitFor("the same image as a file for Thunar") { pastedFiles(display).singleOrNull()?.readBytes().contentEquals(image) }
+
+    // What sharing a photo sends: the original, plus a PNG version for editors.
+    val photo = File(args[2], "photo").apply { writeBytes(image.copyOf(2_000_000)) }
+    val png = File(args[2], "png").apply { writeBytes(image.copyOf(400_000)) }
+    hub.copied(Batch(listOf(BatchFile("../härd name%.jpg", photo), BatchFile("image.png", png, rendition = true))))
+    waitFor("shared photo pastes as a file") {
+        pastedFiles(display).singleOrNull()?.takeIf { it.name == "_härd name%.jpg" }?.readBytes().contentEquals(photo.readBytes())
+    }
+    check(paste(display, "image/png").contentEquals(png.readBytes()))
+    println("ok  shared photo pastes as an image")
+
+    val folder = File(args[2], "pc files").apply { mkdirs() }
+    val big = File(folder, "big ü.bin").apply { writeBytes(ByteArray(20_000_000).also { java.util.Random(2).nextBytes(it) }) }
+    val empty = File(folder, "empty.txt").apply { writeText("") }
+    val uris = listOf(big, empty).joinToString("\n") { it.toURI().toASCIIString().replace("file:/", "file:///") }
+    copy(display, "copy\n$uris", "x-special/gnome-copied-files")
+    val batch = arrived.poll(10, TimeUnit.SECONDS) as Batch
+    check(batch.files.map { it.name } == listOf(big.name, empty.name))
+    check(batch.files[0].file.readBytes().contentEquals(big.readBytes()) && batch.files[1].size == 0L)
+    println("ok  PC to phone files, 20 MB")
+    copy(display, "cut\n$uris", "x-special/gnome-copied-files")
+
     check(arrived.poll(1, TimeUnit.SECONDS) == null)
-    println("ok  nothing echoes back")
+    println("ok  nothing echoes back, and files being moved stay put")
     hub.stop()
     System.exit(0)
 }
@@ -66,6 +89,11 @@ fun xclip(display: String, vararg args: String) =
 
 fun paste(display: String, type: String): ByteArray =
     xclip(display, "-o", "-t", type).start().inputStream.readBytes()
+
+/** Reads the clipboard the way Thunar does. */
+fun pastedFiles(display: String): List<File> =
+    paste(display, "x-special/gnome-copied-files").decodeToString().lines()
+        .filter { it.startsWith("file://") }.map { File(java.net.URI(it)) }
 
 fun copy(display: String, text: String, type: String?) {
     val p = xclip(display, *(if (type != null) arrayOf("-t", type) else emptyArray()))
