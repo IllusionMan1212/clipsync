@@ -18,10 +18,17 @@ android {
         versionName = release
         ndk { abiFilters += "arm64-v8a" }
     }
+    // Set for GitHub releases. Without it, a build is signed with your debug key.
+    val keystore: String? = System.getenv("ANDROID_KEYSTORE_FILE")
+    if (keystore != null) signingConfigs.create("release") {
+        storeFile = file(keystore)
+        storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+        keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+        keyPassword = System.getenv("ANDROID_KEY_PASSWORD").orEmpty().ifEmpty { storePassword }
+    }
     buildTypes {
         release {
-            // Signed with ~/.android/debug.keystore. GitHub releases put their own key there.
-            signingConfig = signingConfigs["debug"]
+            signingConfig = signingConfigs[if (keystore != null) "release" else "debug"]
         }
     }
     compileOptions {

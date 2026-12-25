@@ -99,6 +99,12 @@ An APK you build is signed with your own key, so it can't update one from a rele
 ## Release a version
 
 Change the number in `VERSION` and push to `main`. GitHub Actions builds the APK and
-the `.deb` and publishes them as a release. It signs the APK with the keystore in the
-`ANDROID_KEYSTORE` secret (base64-encoded). Keep a backup of that keystore, as updates
-only install if they're signed with the same key.
+the `.deb` and publishes them as a release. It signs the APK using these repository
+secrets:
+
+- `ANDROID_KEYSTORE`: the keystore file, base64-encoded
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`: only if it differs from the keystore's password
+
+Keep a backup of the keystore, as updates only install if they're signed with the same key.
