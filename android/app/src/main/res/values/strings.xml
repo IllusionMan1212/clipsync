@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">ClipSync</string>
+    <string name="send_label">Copy to my PCs</string>
+    <string name="send_tile">Send clipboard</string>
+    <string name="watcher_label">ClipSync automatic copy</string>
+    <string name="watcher_description">Notices when you copy something in any app and sends it to your paired PCs. Android only lets an app read the clipboard while it has focus, so ClipSync takes focus for a moment after each copy. It looks for copy buttons and the system\'s copy popup, and doesn\'t store or send anything else on your screen.</string>
+</resources>
