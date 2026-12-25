@@ -8,21 +8,45 @@ PCs, by way of the phone.
 
 ## Set up a PC
 
-You need `wl-clipboard` (Wayland) or `xclip` (X11, and GNOME on Wayland), plus
-[Odin](https://odin-lang.org/docs/install/) unless a built `clipsync` is already in this folder.
+On Ubuntu 24.04 or another Debian-based x86-64 system, download the `.deb` from the
+latest release, then:
 
-    ./install.sh
-    ~/.local/bin/clipsync pair
+    sudo apt install ./clipsync_*_amd64.deb
+    systemctl --user start clipsync
+    clipsync pair
+
+It starts by itself from the next login. To update, install the newer `.deb`.
+
+Elsewhere, install `wl-clipboard` (Wayland) or `xclip` (X11, and GNOME on Wayland),
+plus [Odin](https://odin-lang.org/docs/install/), and run `./install.sh` from this
+folder. The command is then `~/.local/bin/clipsync`.
 
 If the PC has a firewall, allow port 47823 for both TCP and UDP.
 
-`clipsync devices` lists phones and `clipsync unpair <name>` forgets one. Add
-`--skip-secrets` to `ExecStart` in the service file to keep password manager
-copies on the PC.
+`clipsync devices` lists phones and `clipsync unpair <name>` forgets one.
+
+To keep password manager copies on the PC, run `systemctl --user edit clipsync`, add
+these lines, and restart it with `systemctl --user restart clipsync`:
+
+    [Service]
+    ExecStart=
+    ExecStart=/usr/bin/clipsync run --skip-secrets
+
+### Moving from install.sh
+
+The copy in your home folder takes priority over the package. After installing the
+`.deb`, remove that copy. Your phones stay paired, as pairings live in
+`~/.config/clipsync`.
+
+    systemctl --user disable --now clipsync
+    rm ~/.local/bin/clipsync ~/.config/systemd/user/clipsync.service
+    systemctl --user daemon-reload
+    systemctl --user start clipsync
 
 ## Set up the phone
 
-Android 10 or later on a 64-bit ARM phone. Install the APK, scan the code, then:
+Android 10 or later on a 64-bit ARM phone. Install the APK from the
+latest release, scan the code, then:
 
 - **Automatic copy.** Android doesn't let background apps read the clipboard, so
   sending automatically needs the accessibility permission. If Android calls it a
@@ -68,4 +92,13 @@ public key and a one-time secret that expires after five minutes.
 
 Needs the Android SDK, NDK 28.2 and `odin` on the PATH.
 
-    cd android && gradle assembleRelease
+    cd android && ./gradlew assembleRelease
+
+An APK you build is signed with your own key, so it can't update one from a release.
+
+## Release a version
+
+Change the number in `VERSION` and push to `main`. GitHub Actions builds the APK and
+the `.deb` and publishes them as a release. It signs the APK with the keystore in the
+`ANDROID_KEYSTORE` secret (base64-encoded). Keep a backup of that keystore, as updates
+only install if they're signed with the same key.

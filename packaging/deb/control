@@ -1,0 +1,10 @@
+Package: clipsync
+Version: @VERSION@
+Architecture: amd64
+Maintainer: ClipSync <clipsync@localhost>
+Depends: libc6 (>= 2.34), wl-clipboard, xclip
+Section: utils
+Priority: optional
+Description: Clipboard sync with your Android phone
+ Copy on your phone, paste on this PC, and the other way round. Text, images
+ and files, over your own network, end-to-end encrypted, no server.

@@ -3,6 +3,9 @@ plugins {
     kotlin("android")
 }
 
+// VERSION names the release for the app and the .deb. 1.2.3 becomes version code 10203.
+val release = rootDir.parentFile.resolve("VERSION").readText().trim()
+
 android {
     namespace = "dev.clipsync"
     compileSdk = 36
@@ -11,13 +14,13 @@ android {
         applicationId = "dev.clipsync"
         minSdk = 29 // The oldest that Odin's Android target supports.
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = release.split(".").fold(0) { code, part -> code * 100 + part.toInt() }
+        versionName = release
         ndk { abiFilters += "arm64-v8a" }
     }
     buildTypes {
         release {
-            // Signed with the debug key, which is fine for installing it on your own phone.
+            // Signed with ~/.android/debug.keystore. GitHub releases put their own key there.
             signingConfig = signingConfigs["debug"]
         }
     }

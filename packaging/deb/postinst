@@ -1,0 +1,15 @@
+#!/bin/sh
+# Moves daemons that are already running over to the new version. For everyone
+# else, the autostart entry starts it at the next login.
+set -e
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+	for uid in $(systemctl --no-legend --plain list-units 'user@*.service' | sed -n 's/^ *user@\([0-9]*\)\.service.*/\1/p'); do
+		systemctl --user --machine="$uid@" daemon-reload || true
+		systemctl --user --machine="$uid@" try-restart clipsync.service || true
+	done
+fi
+for old in /home/*/.config/systemd/user/clipsync.service; do
+	if [ -e "$old" ]; then
+		echo "clipsync: $old, from install.sh, still overrides this package. See \"Moving from install.sh\" in /usr/share/doc/clipsync/README.md"
+	fi
+done

@@ -1,0 +1,87 @@
+# Publishes a release with an APK and a .deb whenever VERSION names one that
+# doesn't exist yet. To release, change VERSION and push to main.
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+env:
+  ODIN: dev-2026-12
+  ODIN_SHA256: ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01
+  # The certificate that installed copies of the app are signed with. Android
+  # refuses an update signed with any other.
+  APK_CERT_SHA256: a6dfcb952a0fb5ed39ccf9f368778933bff3e6d1c2677104c1306c21b79af782
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        run: |
+          version=$(cat VERSION)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          released=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF "v$version" <<<"$released"; then
+            echo "v$version is already released. Change VERSION to release a new one."
+          else
+            echo "new=true" >>"$GITHUB_OUTPUT"
+          fi
+
+  release:
+    needs: check
+    if: needs.check.outputs.new == 'true'
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore the signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::Add the ANDROID_KEYSTORE secret: the signing keystore, base64-encoded."
+            exit 1
+          fi
+          mkdir -p ~/.android
+          base64 -d <<<"$KEYSTORE" >~/.android/debug.keystore
+
+      - name: Install Odin and the NDK
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/odin.tar.gz" "https://github.com/odin-lang/Odin/releases/download/$ODIN/odin-linux-amd64-$ODIN.tar.gz"
+          echo "$ODIN_SHA256  $RUNNER_TEMP/odin.tar.gz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/odin"
+          tar xzf "$RUNNER_TEMP/odin.tar.gz" -C "$RUNNER_TEMP/odin" --strip-components=1
+          echo "$RUNNER_TEMP/odin" >>"$GITHUB_PATH"
+          ndk=$(sed -n 's/.*ndkVersion = "\(.*\)".*/\1/p' android/app/build.gradle.kts)
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$ndk" >/dev/null
+
+      - name: Build the .deb
+        run: packaging/build-deb.sh
+
+      - name: Build the APK
+        run: |
+          (cd android && ./gradlew --no-daemon assembleRelease)
+          mv android/app/build/outputs/apk/release/app-release.apk "clipsync-$VERSION.apk"
+          apksigner=$(printf '%s\n' "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs "clipsync-$VERSION.apk" | grep -q "$APK_CERT_SHA256" || {
+            echo "::error::The APK is signed with the wrong key. Check the ANDROID_KEYSTORE secret."
+            exit 1
+          }
+
+      - name: Publish
+        run: |
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "ClipSync $VERSION" --generate-notes \
+            "clipsync-$VERSION.apk" "clipsync_${VERSION}_amd64.deb"
