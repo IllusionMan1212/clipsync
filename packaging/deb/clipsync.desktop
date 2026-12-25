@@ -2,5 +2,5 @@
 Type=Application
 Name=ClipSync
 Comment=Clipboard sync with your phone
-Exec=sh -c "systemctl --user import-environment DISPLAY WAYLAND_DISPLAY XAUTHORITY; systemctl --user restart clipsync"
+Exec=sh -c "systemctl --user import-environment DISPLAY XAUTHORITY; systemctl --user restart clipsync"
 NoDisplay=true

@@ -8,8 +8,8 @@ PCs, by way of the phone.
 
 ## Set up a PC
 
-On Ubuntu 24.04 or another Debian-based x86-64 system, download the `.deb` from the
-latest release, then:
+ClipSync needs an X11 session. On Ubuntu 24.04 or another Debian-based x86-64
+system, download the `.deb` from the latest release, then:
 
     sudo apt install ./clipsync_*_amd64.deb
     systemctl --user start clipsync
@@ -17,9 +17,8 @@ latest release, then:
 
 It starts by itself from the next login. To update, install the newer `.deb`.
 
-Elsewhere, install `wl-clipboard` (Wayland) or `xclip` (X11, and GNOME on Wayland),
-plus [Odin](https://odin-lang.org/docs/install/), and run `./install.sh` from this
-folder. The command is then `~/.local/bin/clipsync`.
+Elsewhere, install `xclip` and [Odin](https://odin-lang.org/docs/install/), and run
+`./install.sh` from this folder. The command is then `~/.local/bin/clipsync`.
 
 If the PC has a firewall, allow port 47823 for both TCP and UDP.
 
@@ -63,8 +62,7 @@ selection menu, or the notification's button. PC to phone needs no permission.
 Copy files in the PC's file manager and they arrive on the phone's clipboard, with a
 notification to open, share or save them, as few Android apps can paste files.
 From the phone, share files to ClipSync and paste them on the PC. A shared photo
-pastes as a file into a file manager and as a picture into an editor. On Wayland
-compositors other than GNOME it may paste only as a picture.
+pastes as a file into a file manager and as a picture into an editor.
 
 ## Limits
 

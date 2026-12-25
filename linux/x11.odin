@@ -31,7 +31,7 @@ x: struct {
 	XChangeProperty:      proc "c" (d: Display, window, property, type: uint, format, mode: i32, data: rawptr, count: i32) -> i32,
 }
 
-// Loaded at run time, so that a pure Wayland system needs no X libraries.
+// Loaded at run time, so that building needs no X development packages.
 x11_load :: proc() -> bool {
 	@(static) once: sync.Once
 	@(static) ok: bool

@@ -11,14 +11,9 @@ import "core:time"
 
 import cc "../core"
 
-// Contents move through wl-clipboard or xclip, which already handle every
-// corner of selection ownership and large transfers. Changes are pushed to us,
-// never polled:
-//   Wayland  `wl-paste --watch`, on compositors with the data-control protocol
-//   X11      XFixes events. GNOME has no data-control, but mirrors its
-//            clipboard to XWayland, so it is served by this path too.
-
-@(private = "file") wayland: bool
+// Contents move through xclip, which already handles every corner of selection
+// ownership and large transfers. XFixes events tell us of changes, so nothing
+// is polled.
 
 // Digest of what the clipboard holds as far as sync is concerned. A change that
 // matches it is our own write coming back, and must not be sent out again.
@@ -35,10 +30,6 @@ On_Copy_Files :: #type proc(paths: []string)
 
 clipboard_watch :: proc(copied: On_Copy, copied_files: On_Copy_Files) {
 	on_copy, on_copy_files = copied, copied_files
-	if os.get_env("WAYLAND_DISPLAY", context.temp_allocator) != "" {
-		watch_wayland()
-		fmt.println("This desktop has no data-control protocol (or wl-clipboard is missing). Using X11 instead.")
-	}
 	watch_x11()
 }
 
@@ -51,18 +42,14 @@ clipboard_apply :: proc(clip: cc.Clip) {
 	if clip.mime == "image/png" {
 		if received, ok := inbox_store_image(clip.data); ok {
 			defer received_destroy(received)
-			if offer_all(received) { current = digest; return }
+			if offer(received) { current = digest; return }
 		}
 	}
 
-	command: []string
-	switch {
-	case wayland:                   command = {"wl-copy", "-t", clip.mime}
-	case clip.mime == "text/plain": command = {"xclip", "-selection", "clipboard"}
-	case:                           command = {"xclip", "-selection", "clipboard", "-t", clip.mime}
-	}
+	command := []string{"xclip", "-selection", "clipboard", "-t", clip.mime}
+	if clip.mime == "text/plain" { command = command[:3] } // xclip then picks the usual text types.
 
-	// Both tools fork to keep serving the selection, so only stdin is ours.
+	// xclip forks to keep serving the selection, so only stdin is ours.
 	r, w, pipe_err := os.pipe()
 	if pipe_err != nil { return }
 	process, err := os.process_start({command = command, stdin = r})
@@ -83,45 +70,12 @@ clipboard_apply :: proc(clip: cc.Clip) {
 	}
 }
 
-// Offers files, and a picture as data too, so that it pastes into an editor as
-// well as into a file manager. That takes an X11 selection. Most Wayland
-// compositors pass one on through XWayland, but not all, so look if it arrived.
-@(private = "file")
-offer_all :: proc(received: Received) -> bool {
-	if !offer(received) { return false }
-	if !wayland { return true }
-	for _ in 0 ..< 10 {
-		time.sleep(50 * time.Millisecond)
-		types, ok := capture_unlocked("wl-paste", "--list-types")
-		defer delete(types)
-		if ok && strings.contains(string(types), OWN_MARK) { return true }
-	}
-	return false
-}
-
 // Offers received files, all of which are already on disk.
 clipboard_apply_files :: proc(received: Received) {
 	sync.guard(&lock)
 	defer received_destroy(received)
 	fmt.println("Received", len(received.paths), "files" if len(received.paths) != 1 else "file")
-	if offer_all(received) { current = {}; return }
-	if !wayland { return }
-	// wl-copy offers a single type: the picture if there is one, else the files.
-	type, data := "text/uri-list", transmute([]byte)uri_list(received.paths, "\r\n")
-	digest := digest_of({mime = "files", data = transmute([]byte)files_fingerprint(received.paths)})
-	if len(received.image) > 0 {
-		type, data = "image/png", received.image
-		digest = digest_of({mime = type, data = data})
-	}
-	r, w, pipe_err := os.pipe()
-	if pipe_err != nil { return }
-	process, err := os.process_start({command = {"wl-copy", "-t", type}, stdin = r})
-	os.close(r)
-	if err != nil { os.close(w); return }
-	current = digest
-	_, _ = os.write(w, data)
-	os.close(w)
-	_, _ = os.process_wait(process)
+	if offer(received) { current = {} } else { fmt.eprintln("Can't take the clipboard for the files") }
 }
 
 @(private = "file")
@@ -169,13 +123,6 @@ capture :: proc(command: ..string) -> (out: []byte, ok: bool) {
 	return read_all(process, r)
 }
 
-// For callers that hold `lock` already.
-@(private = "file")
-capture_unlocked :: proc(command: ..string) -> (out: []byte, ok: bool) {
-	process, r := start_reading(command) or_return
-	return read_all(process, r)
-}
-
 @(private = "file")
 start_reading :: proc(command: []string) -> (process: os.Process, r: ^os.File, ok: bool) {
 	w: ^os.File
@@ -209,9 +156,7 @@ read_all :: proc(process: os.Process, r: ^os.File) -> (out: []byte, ok: bool) {
 
 @(private = "file")
 read_clipboard :: proc() -> (clip: cc.Clip, paths: []string, ok: bool) {
-	listing: []byte
-	if wayland { listing = capture("wl-paste", "--list-types") or_return
-	} else { listing = capture("xclip", "-selection", "clipboard", "-o", "-t", "TARGETS") or_return }
+	listing := capture("xclip", "-selection", "clipboard", "-o", "-t", "TARGETS") or_return
 	defer delete(listing)
 	types := strings.split_lines(strings.trim_space(string(listing)), context.temp_allocator)
 	has :: proc(types: []string, type: string) -> bool { return slice.contains(types, type) }
@@ -220,10 +165,7 @@ read_clipboard :: proc() -> (clip: cc.Clip, paths: []string, ok: bool) {
 
 	// Files that are being moved stay here. Copied ones are sent.
 	read_type :: proc(type: string) -> string {
-		out: []byte
-		read_ok: bool
-		if wayland { out, read_ok = capture("wl-paste", "--no-newline", "--type", type)
-		} else { out, read_ok = capture("xclip", "-selection", "clipboard", "-o", "-t", type) }
+		out, read_ok := capture("xclip", "-selection", "clipboard", "-o", "-t", type)
 		return string(out) if read_ok else ""
 	}
 	if has(types, "application/x-kde-cutselection") {
@@ -243,43 +185,16 @@ read_clipboard :: proc() -> (clip: cc.Clip, paths: []string, ok: bool) {
 	mime := "text/plain"
 	switch {
 	case has(types, "text/plain;charset=utf-8"), has(types, "UTF8_STRING"), has(types, "text/plain"):
-		if wayland { clip.data = capture("wl-paste", "--no-newline", "--type", "text") or_return
-		} else { clip.data = capture("xclip", "-selection", "clipboard", "-o", "-t", "UTF8_STRING") or_return }
+		clip.data = capture("xclip", "-selection", "clipboard", "-o", "-t", "UTF8_STRING") or_return
 	case has(types, "image/png"):
 		mime = "image/png"
-		if wayland { clip.data = capture("wl-paste", "--type", "image/png") or_return
-		} else { clip.data = capture("xclip", "-selection", "clipboard", "-o", "-t", "image/png") or_return }
+		clip.data = capture("xclip", "-selection", "clipboard", "-o", "-t", "image/png") or_return
 	case:
 		return
 	}
 	if len(clip.data) == 0 { delete(clip.data); return {}, nil, false }
 	clip.mime = strings.clone(mime)
 	return clip, nil, true
-}
-
-// Returns only if watching isn't possible or stops.
-@(private = "file")
-watch_wayland :: proc() {
-	r, w, pipe_err := os.pipe()
-	if pipe_err != nil { return }
-	defer os.close(r)
-	sync.lock(&lock)
-	process, err := os.process_start({command = {"wl-paste", "--watch", "echo"}, stdout = w})
-	sync.unlock(&lock)
-	os.close(w)
-	if err != nil { return }
-
-	buffer: [256]byte
-	for { // One line per change, and lines that pile up count as one.
-		free_all(context.temp_allocator)
-		n, read_err := os.read(r, buffer[:])
-		if read_err != nil || n <= 0 { break }
-		wayland = true
-		changed()
-	}
-	_, _ = os.process_wait(process)
-	// It worked before, so the compositor went away. Let the service restart us.
-	if wayland { die("Lost the Wayland compositor") }
 }
 
 @(private = "file")
@@ -292,7 +207,7 @@ watch_x11 :: proc() {
 	if !x11_load() || !fixes_ok { die("Can't load libX11 and libXfixes") }
 
 	d := x.XOpenDisplay(nil)
-	if d == nil { die("No graphical session found: neither a usable WAYLAND_DISPLAY nor DISPLAY") }
+	if d == nil { die("No X11 session found: DISPLAY is missing or unusable") }
 	event_base, error_base: i32
 	if fixes.XFixesQueryExtension(d, &event_base, &error_base) == 0 { die("The X server lacks XFixes") }
 	fixes.XFixesSelectSelectionInput(d, x.XDefaultRootWindow(d), x.XInternAtom(d, "CLIPBOARD", 0), 1)

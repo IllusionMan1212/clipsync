@@ -5,7 +5,7 @@
 set -eu
 cd "$(dirname "$0")"
 work=$(mktemp -d)
-trap 'kill $(cat "$work"/*.pid) 2>/dev/null; rm -rf "$work"' EXIT
+trap 'kill $(cat "$work"/*.pid) 2>/dev/null || true; rm -rf "$work"' EXIT
 
 odin build ../linux -out:"$work/clipsync"
 odin build ../jni -build-mode:shared -out:"$work/libclipsync.so"
@@ -13,7 +13,6 @@ gradle -q --console=plain installDist
 
 Xvfb :87 >/dev/null 2>&1 & echo $! >"$work/xvfb.pid"
 sleep 1
-unset WAYLAND_DISPLAY
 export LC_ALL=C.UTF-8 DISPLAY=:87 XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME="$work/cache"
 "$work/clipsync" run >"$work/daemon.log" 2>&1 & echo $! >"$work/daemon.pid"
 sleep 1
