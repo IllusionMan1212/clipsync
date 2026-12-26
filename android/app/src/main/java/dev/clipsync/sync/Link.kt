@@ -10,6 +10,7 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 /** This phone, as PCs see it. Files that arrive are kept in [inbox]. */
 class Identity(val key: ByteArray, val name: String, val inbox: File)
@@ -19,6 +20,10 @@ class Connection(private val me: Identity, pc: Pc, secret: ByteArray, address: S
     private val socket = Socket()
     private var handle = 0L
     private var awaitingPong = false
+    private val transfers = AtomicInteger()
+
+    /** Whether files are on their way, in either direction. */
+    val isBusy get() = transfers.get() > 0
 
     init {
         try {
@@ -38,6 +43,11 @@ class Connection(private val me: Identity, pc: Pc, secret: ByteArray, address: S
     /** Returns when the connection ends, for whatever reason. */
     fun run(onReady: (name: String) -> Unit, onCopied: (Copied) -> Unit) {
         val receiver = BatchReceiver(me.inbox)
+        var receiving = false
+        fun setReceiving(now: Boolean) {
+            if (now != receiving) transfers.addAndGet(if (now) 1 else -1)
+            receiving = now
+        }
         val buffer = ByteArray(64 * 1024)
         try {
             while (true) {
@@ -63,9 +73,9 @@ class Connection(private val me: Identity, pc: Pc, secret: ByteArray, address: S
                     }
                     Core.EVENT_PONG -> synchronized(this) { awaitingPong = false }
                     Core.EVENT_CLIP -> onCopied(Clip.fromEvent(event))
-                    Core.EVENT_FILES_BEGIN -> receiver.begin(event)
+                    Core.EVENT_FILES_BEGIN -> { setReceiving(true); receiver.begin(event) }
                     Core.EVENT_FILES_DATA -> receiver.data(event)
-                    Core.EVENT_FILES_END -> receiver.end(event)?.let(onCopied)
+                    Core.EVENT_FILES_END -> { setReceiving(false); receiver.end(event)?.let(onCopied) }
                 }
                 if (!healthy) return
             }
@@ -82,6 +92,11 @@ class Connection(private val me: Identity, pc: Pc, secret: ByteArray, address: S
      * early if [wanted] turns false, which counts as sent.
      */
     fun send(batch: Batch, wanted: () -> Boolean): Boolean {
+        transfers.incrementAndGet()
+        try { return stream(batch, wanted) } finally { transfers.decrementAndGet() }
+    }
+
+    private fun stream(batch: Batch, wanted: () -> Boolean): Boolean {
         if (!transmit { Core.filesBegin(handle, batch.manifest()) }) return false
         val buffer = ByteArray(256 * 1024)
         var complete = true
@@ -157,6 +172,7 @@ class Link(
     @Volatile var pc = pc; private set
     @Volatile var connected = false; private set
     @Volatile private var connection: Connection? = null
+    @Volatile private var address = "" // What [connection] goes to.
     @Volatile private var running = true
     private val alarm = Object()
     private var woken = false
@@ -174,23 +190,32 @@ class Link(
     /**
      * Call when the odds of a connection improved, such as a new network or the
      * screen turning on. Retries now, or verifies a connection that looks alive.
+     * One that takes a detour, such as a VPN, makes way if the PC turns out to be
+     * on the same network.
      */
     fun nudge() {
         val current = connection
         if (current != null && connected) {
             Thread {
+                if (!Discovery.isNearby(address) && Discovery.find(pc, nearbyOnly = true).isNotEmpty() && !current.isBusy) {
+                    current.close()
+                    wake()
+                    return@Thread
+                }
                 current.probe()
                 Thread.sleep(4000)
                 if (current.isAwaitingPong) current.close()
             }.start()
         }
-        synchronized(alarm) { woken = true; alarm.notifyAll() }
+        wake()
     }
+
+    private fun wake() = synchronized(alarm) { woken = true; alarm.notifyAll() }
 
     fun stop() {
         running = false
         connection?.close()
-        synchronized(alarm) { woken = true; alarm.notifyAll() }
+        wake()
     }
 
     private fun loop() {
@@ -209,9 +234,10 @@ class Link(
 
     /** Connects and stays until the connection ends. True if it ever worked. */
     private fun attempt(): Boolean {
-        for (address in Discovery.find(pc) + pc.addresses) {
+        for (address in (Discovery.find(pc) + pc.addresses).distinct()) {
             if (!running) return false
             val c = try { Connection(me, pc, ByteArray(16), address) } catch (_: IOException) { continue }
+            this.address = address
             connection = c
             if (!running) c.close()
             var worked = false
@@ -255,31 +281,64 @@ class Link(
 }
 
 object Discovery {
-    /** Broadcasts for a PC and returns the addresses that answered, usually one. */
-    fun find(pc: Pc): List<String> = try {
+    private const val TRIES = 3
+    private const val TRY_MS = 250
+
+    /**
+     * Asks for a PC, by broadcast and at its known addresses, and returns the
+     * address that answered, if any. One on this network wins over one that is
+     * reached through a VPN, which can be far slower. Repeated because Wi-Fi
+     * loses broadcasts, all the more while the phone sleeps.
+     */
+    fun find(pc: Pc, nearbyOnly: Boolean = false): List<String> = try {
         DatagramSocket().use { socket ->
             socket.broadcast = true
-            socket.soTimeout = 600
             val probe = Core.discoveryPacket(pc.keyBytes, false)
             val expected = Core.discoveryPacket(pc.keyBytes, true)
-            for (target in broadcastAddresses()) {
-                try { socket.send(DatagramPacket(probe, probe.size, target, pc.port)) } catch (_: IOException) {}
+            val known = pc.addresses.filter { !nearbyOnly || isNearby(it) }.map(InetAddress::getByName)
+            val targets = broadcastAddresses() + known
+            var detour: String? = null
+            repeat(TRIES) {
+                for (target in targets) {
+                    try { socket.send(DatagramPacket(probe, probe.size, target, pc.port)) } catch (_: IOException) {}
+                }
+                val end = System.nanoTime() + TRY_MS * 1_000_000L
+                while (true) {
+                    val left = (end - System.nanoTime()) / 1_000_000
+                    if (left <= 0) break
+                    socket.soTimeout = left.toInt()
+                    val packet = DatagramPacket(ByteArray(64), 64)
+                    try { socket.receive(packet) } catch (_: SocketTimeoutException) { break }
+                    if (!packet.data.copyOf(packet.length).contentEquals(expected)) continue
+                    val address = packet.address.hostAddress!!
+                    if (isNearby(address)) return listOf(address)
+                    detour = detour ?: address
+                }
             }
-            val packet = DatagramPacket(ByteArray(64), 64)
-            while (true) {
-                socket.receive(packet)
-                if (packet.data.copyOf(packet.length).contentEquals(expected)) break
-            }
-            listOf(packet.address.hostAddress!!)
+            listOfNotNull(detour.takeIf { !nearbyOnly })
         }
     } catch (_: IOException) {
         emptyList()
     }
 
+    /** Whether an address is on a network that this device is itself part of. */
+    fun isNearby(address: String): Boolean = try {
+        val wanted = InetAddress.getByName(address).address
+        localNetworks().any { network ->
+            val own = network.address.address
+            val bits = network.networkPrefixLength.toInt()
+            own.size == wanted.size && (0 until bits).all { (own[it / 8].toInt() xor wanted[it / 8].toInt()) shr (7 - it % 8) and 1 == 0 }
+        }
+    } catch (_: IOException) {
+        false
+    }
+
+    /** VPNs aren't among them, as they have no broadcast address. */
+    private fun localNetworks() = NetworkInterface.getNetworkInterfaces().toList()
+        .filter { it.isUp && !it.isLoopback && !it.isPointToPoint }
+        .flatMap { it.interfaceAddresses }
+        .filter { it.broadcast != null }
+
     private fun broadcastAddresses(): List<InetAddress> =
-        NetworkInterface.getNetworkInterfaces().toList()
-            .filter { it.isUp && !it.isLoopback }
-            .flatMap { it.interfaceAddresses }
-            .mapNotNull { it.broadcast }
-            .ifEmpty { listOf(InetAddress.getByName("255.255.255.255")) }
+        localNetworks().map { it.broadcast }.ifEmpty { listOf(InetAddress.getByName("255.255.255.255")) }
 }

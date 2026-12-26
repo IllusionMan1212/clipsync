@@ -12,6 +12,8 @@ import android.content.IntentFilter
 import android.graphics.drawable.Icon
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.IBinder
 import android.util.Log
 
@@ -24,9 +26,11 @@ class SyncService : Service() {
     private val screenOn = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = app.hub.nudge()
     }
-    private val network = object : ConnectivityManager.NetworkCallback() {
+    private inner class Nudge : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = app.hub.nudge()
     }
+    private val network = Nudge()
+    private val wifi = Nudge() // With a VPN on, joining a Wi-Fi network doesn't change the default network.
 
     override fun onCreate() {
         super.onCreate()
@@ -36,7 +40,10 @@ class SyncService : Service() {
         startForeground(NOTIFICATION, notification())
         app.listeners += onChange
         registerReceiver(screenOn, IntentFilter(Intent.ACTION_SCREEN_ON))
-        getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(network)
+        getSystemService(ConnectivityManager::class.java).run {
+            registerDefaultNetworkCallback(network)
+            registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifi)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
@@ -44,7 +51,10 @@ class SyncService : Service() {
     override fun onDestroy() {
         app.listeners -= onChange
         unregisterReceiver(screenOn)
-        getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(network)
+        getSystemService(ConnectivityManager::class.java).run {
+            unregisterNetworkCallback(network)
+            unregisterNetworkCallback(wifi)
+        }
         super.onDestroy()
     }
 

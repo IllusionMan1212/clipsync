@@ -83,7 +83,8 @@ pastes as a file into a file manager and as a picture into an editor.
     e2e/      the app's sync code against a real daemon (e2e/run.sh)
 
 The phone finds a PC by UDP broadcast, connects over TCP, and runs a
-`Noise_IK_25519_ChaChaPoly_BLAKE2s` handshake. The QR code carries the PC's
+`Noise_IK_25519_ChaChaPoly_BLAKE2s` handshake. Away from home it can connect through a
+VPN, and it moves to the direct path once both are on the same network. The QR code carries the PC's
 public key and a one-time secret that expires after five minutes.
 
 ## Build the app
