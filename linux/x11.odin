@@ -7,7 +7,8 @@ import "core:thread"
 
 // Owning the X11 clipboard ourselves. xclip can only offer one format, but a
 // picture from the phone should paste as an image into an editor and as a file
-// into a file manager, which takes several formats side by side.
+// into a file manager, which takes several formats side by side. It also answers
+// a request for Latin-1 text with UTF-8, which x11vnc passes on garbled.
 
 OWN_MARK :: "application/x-clipsync" // Tells our watcher to look away.
 
@@ -54,6 +55,7 @@ Owner :: struct {
 	window:    uint,
 	clipboard: uint,
 	formats:   [dynamic]Format,
+	buffers:   [dynamic][]byte, // What the formats point into, which they can share.
 }
 
 // A transfer too large for one property, sent piece by piece (ICCCM's INCR).
@@ -62,27 +64,53 @@ Transfer :: struct { window, property, type: uint, rest: []byte }
 
 @(private = "file") CHUNK :: 128 * 1024
 
-// Takes the clipboard, and serves it until another program does. Takes
-// ownership of nothing.
-offer :: proc(r: Received) -> bool {
-	if !x11_load() { return false }
+// Each offer takes the clipboard, and serves it until another program does.
+// Takes ownership of nothing.
+offer_files :: proc(r: Received) -> bool {
+	o := owner_open() or_return
+	if len(r.image) > 0 { add(o, string(r.image), "image/png") }
+	add(o, strings.concatenate({"copy\n", uri_list(r.paths, "\n")}, context.temp_allocator), GNOME_FILES)
+	add(o, strings.concatenate({uri_list(r.paths, "\r\n"), "\r\n"}, context.temp_allocator), "text/uri-list")
+	return take(o)
+}
+
+offer_text :: proc(text: string) -> bool {
+	o := owner_open() or_return
+	add(o, text, "UTF8_STRING", "text/plain;charset=utf-8", "text/plain")
+	// STRING is Latin-1, so only answer it where that is the same as UTF-8. A
+	// program that asks for nothing else must not get text it will misread.
+	ascii := true
+	for c in transmute([]byte)text { if c >= 0x80 { ascii = false; break } }
+	if ascii { append(&o.formats, Format{XA_STRING, o.buffers[len(o.buffers) - 1]}) }
+	return take(o)
+}
+
+@(private = "file") XA_STRING :: 31
+
+@(private = "file")
+owner_open :: proc() -> (o: ^Owner, ok: bool) {
+	if !x11_load() { return }
 	d := x.XOpenDisplay(nil)
-	if d == nil { return false }
-	o := new(Owner)
+	if d == nil { return }
+	o = new(Owner)
 	o.display = d
 	o.window = x.XCreateSimpleWindow(d, x.XDefaultRootWindow(d), 0, 0, 1, 1, 0, 0, 0)
 	o.clipboard = x.XInternAtom(d, "CLIPBOARD", 0)
+	add(o, "1", OWN_MARK)
+	return o, true
+}
 
-	add :: proc(o: ^Owner, name: cstring, data: string) {
-		append(&o.formats, Format{x.XInternAtom(o.display, name, 0), transmute([]byte)strings.clone(data)})
-	}
-	add(o, OWN_MARK, "1")
-	if len(r.image) > 0 { add(o, "image/png", string(r.image)) }
-	add(o, GNOME_FILES, strings.concatenate({"copy\n", uri_list(r.paths, "\n")}, context.temp_allocator))
-	add(o, "text/uri-list", strings.concatenate({uri_list(r.paths, "\r\n"), "\r\n"}, context.temp_allocator))
+@(private = "file")
+add :: proc(o: ^Owner, data: string, names: ..cstring) {
+	buffer := transmute([]byte)strings.clone(data)
+	append(&o.buffers, buffer)
+	for name in names { append(&o.formats, Format{x.XInternAtom(o.display, name, 0), buffer}) }
+}
 
-	x.XSetSelectionOwner(d, o.clipboard, o.window, 0)
-	if x.XGetSelectionOwner(d, o.clipboard) != o.window {
+@(private = "file")
+take :: proc(o: ^Owner) -> bool {
+	x.XSetSelectionOwner(o.display, o.clipboard, o.window, 0)
+	if x.XGetSelectionOwner(o.display, o.clipboard) != o.window {
 		release(o)
 		return false
 	}
@@ -93,7 +121,8 @@ offer :: proc(r: Received) -> bool {
 @(private = "file")
 release :: proc(o: ^Owner) {
 	x.XCloseDisplay(o.display)
-	for f in o.formats { delete(f.data) }
+	for b in o.buffers { delete(b) }
+	delete(o.buffers)
 	delete(o.formats)
 	free(o)
 }

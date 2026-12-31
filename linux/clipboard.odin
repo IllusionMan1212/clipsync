@@ -11,9 +11,8 @@ import "core:time"
 
 import cc "../core"
 
-// Contents move through xclip, which already handles every corner of selection
-// ownership and large transfers. XFixes events tell us of changes, so nothing
-// is polled.
+// Copies are read with xclip, which already handles large transfers, and offered
+// by ourselves (x11.odin). XFixes events tell us of changes, so nothing is polled.
 
 // Digest of what the clipboard holds as far as sync is concerned. A change that
 // matches it is our own write coming back, and must not be sent out again.
@@ -39,15 +38,17 @@ clipboard_apply :: proc(clip: cc.Clip) {
 	digest := digest_of(clip)
 	if digest == current { return }
 
-	if clip.mime == "image/png" {
-		if received, ok := inbox_store_image(clip.data); ok {
-			defer received_destroy(received)
-			if offer(received) { current = digest; return }
-		}
+	if clip.mime == "text/plain" {
+		if offer_text(string(clip.data)) { current = digest } else { fmt.eprintln("Can't take the clipboard for the text") }
+		return
+	}
+	if received, ok := inbox_store_image(clip.data); ok {
+		defer received_destroy(received)
+		if offer_files(received) { current = digest; return }
 	}
 
+	// Without a file to offer, the picture alone will do.
 	command := []string{"xclip", "-selection", "clipboard", "-t", clip.mime}
-	if clip.mime == "text/plain" { command = command[:3] } // xclip then picks the usual text types.
 
 	// xclip forks to keep serving the selection, so only stdin is ours.
 	r, w, pipe_err := os.pipe()
@@ -75,7 +76,7 @@ clipboard_apply_files :: proc(received: Received) {
 	sync.guard(&lock)
 	defer received_destroy(received)
 	fmt.println("Received", len(received.paths), "files" if len(received.paths) != 1 else "file")
-	if offer(received) { current = {} } else { fmt.eprintln("Can't take the clipboard for the files") }
+	if offer_files(received) { current = {} } else { fmt.eprintln("Can't take the clipboard for the files") }
 }
 
 @(private = "file")

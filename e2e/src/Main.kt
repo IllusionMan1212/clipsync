@@ -36,6 +36,12 @@ fun main(args: Array<String>) {
     val hello = "héllo from the phone 👋\nsecond line"
     hub.copied(Clip.text(hello))
     waitFor("phone to PC text") { paste(display, "UTF8_STRING").contentEquals(hello.toByteArray()) }
+    check(paste(display, "STRING").isEmpty()) { "UTF-8 went out as Latin-1" }
+    val long = "plain text ".repeat(100_000)
+    hub.copied(Clip.text(long))
+    waitFor("phone to PC text for a program that only reads Latin-1, 1 MB") {
+        paste(display, "STRING").contentEquals(long.toByteArray())
+    }
 
     copy(display, "from the PC", null)
     check((arrived.poll(5, TimeUnit.SECONDS) as? Clip)?.data?.decodeToString() == "from the PC")
